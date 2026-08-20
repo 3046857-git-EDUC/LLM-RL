@@ -3,7 +3,6 @@
 #include <string.h>
 #include "puffernet.h"
 #include "nmmo3.h"
-#include "strategy_context.h"
 
 // Only run 1 agent in the C version
 // You can run the full 1024 on GPU
@@ -181,7 +180,6 @@ void demo(int num_players) {
     allocate_mmo(&env);
 
     c_reset(&env);
-
     c_render(&env);
 
     float human_action = ATN_NOOP;
@@ -192,18 +190,7 @@ void demo(int num_players) {
             human_mode = !human_mode;
         }
         if (i % 36 == 0) {
-            // Option 1: Use neural network (fast, trained)
-            // forward(net, env.observations, env.terminals, env.actions);
-            
-            // Option 2: Use Qwen3 LLM strategy (slower, interpretable)
-            StrategyContext* context = get_strategy_context(&env, 0);
-            if (context != NULL) {
-                int llm_action = query_llm_strategy(context);
-                env.actions[0] = llm_action;
-            } else {
-                forward(net, env.observations, env.terminals, env.actions);
-            }
-            
+            forward(net, env.observations, env.terminals, env.actions);
             if (human_mode) {
                 env.actions[0] = human_action;
             }
@@ -551,91 +538,4 @@ int main() {
     //test_performance(64, 10);
     //test_no_render_log(1, 100);
     demo(NUM_AGENTS);
-}
-
-// Get strategy context without printing (for Qwen3 integration)
-StrategyContext* get_strategy_context(MMO* env, int pid) {
-    static StrategyContext context;
-
-    int result = build_strategy_context(env, pid, &context);
-    
-    if (result < 0) {
-        return NULL;
-    }
-    
-    return &context;
-}
-
-/*
- * Query Qwen3 via Python/Ollama for tactical strategy.
- * 
- * This pipes the strategy context to llm_strategy.py, which:
- * 1. Sends context to Qwen3 via Ollama
- * 2. Parses response into GOAL/PRIORITY/ACTION
- * 3. Returns JSON with action_code (0-25 for NMMO3)
- * 
- * Returns action code on success, ATN_NOOP on error.
- */
-int query_llm_strategy(StrategyContext* context) {
-    if (context == NULL) {
-        return ATN_NOOP;
-    }
-    
-    // Write context to temp file
-    FILE* tmp = fopen("/tmp/nmmo3_strategy_context.txt", "w");
-    if (!tmp) {
-        fprintf(stderr, "Failed to write strategy context to temp file\n");
-        return ATN_NOOP;
-    }
-    fprintf(tmp, "%s", context->text);
-    fclose(tmp);
-    
-    // Call Python script with context via stdin
-    system("cat /tmp/nmmo3_strategy_context.txt | python3 ocean/nmmo3/llm_strategy.py > /tmp/nmmo3_strategy_response.json 2>&1");
-    
-    // Read JSON response
-    FILE* response_file = fopen("/tmp/nmmo3_strategy_response.json", "r");
-    if (!response_file) {
-        fprintf(stderr, "Failed to read strategy response\n");
-        return ATN_NOOP;
-    }
-    
-    char response[1024];
-    if (fgets(response, sizeof(response), response_file) == NULL) {
-        fclose(response_file);
-        return ATN_NOOP;
-    }
-    fclose(response_file);
-    
-    // Parse JSON: look for "action_code": N
-    int action_code = ATN_NOOP;
-    char* ptr = strstr(response, "\"action_code\": ");
-    if (ptr) {
-        sscanf(ptr, "\"action_code\": %d", &action_code);
-    }
-    
-    return action_code;
-}
-
-// Print context for debugging
-void test_strategy_context(MMO* env) {
-    StrategyContext* context = get_strategy_context(env, 0);
-    
-    if (context == NULL) {
-        printf("Failed to build strategy context\n");
-        return;
-    }
-
-    printf(
-        "\n"
-        "============================================================\n"
-        "                 STRATEGY CONTEXT\n"
-        "============================================================\n"
-    );
-
-    printf("%s\n", context->text);
-
-    printf(
-        "============================================================\n"
-    );
 }
